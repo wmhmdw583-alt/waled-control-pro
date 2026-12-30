@@ -5,6 +5,7 @@ from pathlib import Path
 from flask import Flask, jsonify, request
 
 DB_FILE = Path(os.getenv("DB_PATH", "/tmp/waled_control_pro.db"))
+ADMIN_KEY = os.getenv("ADMIN_KEY", "WALED-ADMIN-2026")
 app = Flask(__name__)
 
 
@@ -39,6 +40,8 @@ def init_db() -> None:
                 consent_granted INTEGER NOT NULL DEFAULT 0,
                 last_seen TEXT NOT NULL
             );
+            INSERT OR IGNORE INTO licenses(license_key, plan, max_devices, status, expires_at)
+            VALUES ('WALED-TEST-001', 'pro', 5, 'active', '2027-12-31T23:59:59Z');
         """)
         conn.commit()
 
@@ -49,6 +52,32 @@ init_db()
 @app.get("/health")
 def health():
     return jsonify({"ok": True, "service": "WALED CONTROL PRO"})
+
+
+@app.post("/licenses/create")
+def create_license():
+    data = request.get_json(silent=True) or {}
+    if data.get("admin_key") != ADMIN_KEY:
+        return jsonify({"ok": False, "error": "unauthorized"}), 401
+    key = str(data.get("license_key", "")).strip()
+    plan = str(data.get("plan", "pro")).strip()
+    max_devices = int(data.get("max_devices", 1))
+    if not key:
+        return jsonify({"ok": False, "error": "missing license_key"}), 400
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO licenses(license_key, plan, max_devices, status)
+            VALUES (?, ?, ?, 'active')
+            ON CONFLICT(license_key) DO UPDATE SET
+                plan = excluded.plan,
+                max_devices = excluded.max_devices,
+                status = 'active'
+            """,
+            (key, plan, max_devices),
+        )
+        conn.commit()
+    return jsonify({"ok": True, "license_key": key})
 
 
 @app.post("/activate")
@@ -111,3 +140,12 @@ def report():
         )
         conn.commit()
     return jsonify({"ok": True})
+
+
+@app.get("/devices")
+def list_devices():
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT device_id, license_key, model, android_version, battery, device_admin_active, last_seen FROM devices"
+        ).fetchall()
+    return jsonify({"ok": True, "devices": [dict(r) for r in rows]})
